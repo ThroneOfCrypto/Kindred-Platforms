@@ -1,0 +1,62 @@
+name: Portable execution smoke
+on:
+  push:
+    branches:
+      - research/compiler-smoke-20261129
+    paths:
+      - '.github/workflows/portable-execution.yml'
+permissions: {}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Execute local toolchains without network dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          id
+          uname -sm
+          rustc --version
+          clang --version | head -1
+          node --version
+          python3 --version
+          cat > sample.rs <<'RS'
+          fn main() {
+              let values: [(i32,i32,Option<i32>);4] = [
+                  (2,3,Some(5)), (-1,0,Some(-1)),
+                  (i32::MAX,1,None), (i32::MIN,-1,None)
+              ];
+              for (a,b,want) in values {
+                  assert_eq!(a.checked_add(b),want);
+              }
+              println!("NATIVE_RUST_PASS 4/4");
+          }
+          RS
+          sha256sum sample.rs
+          rustc --edition=2021 sample.rs -o sample
+          ./sample
+          sha256sum sample
+          cat > sample.c <<'C'
+          int add(int a, int b) { return a+b; }
+          C
+          cat > replay.cjs <<'JS'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          (async () => {
+              const { instance } = await WebAssembly.instantiate(fs.readFileSync('sample.wasm'));
+              const tests = [[2,3,5],[-1,0,-1],[-4,9,5],[0,0,0]];
+              for (const [a,b,want] of tests) assert.equal(instance.exports.add(a,b),want);
+              console.log('WASM_NODE_PASS 4/4');
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          JS
+          sha256sum sample.c replay.cjs
+          clang --target=wasm32 -O2 -nostdlib -Wl,--no-entry -Wl,--export=add sample.c -o sample.wasm
+          sha256sum sample.wasm
+          node replay.cjs
+          echo "PORTABLE_EXECUTION_PASS"
