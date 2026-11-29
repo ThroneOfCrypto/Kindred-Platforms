@@ -65,14 +65,12 @@ jobs:
           echo "EXACT_COMPILER_VERSION_OBSERVED"
           "$moon_bin" version --all
           if [ ! -d "$MOON_HOME/lib/core" ]; then
-            echo "ACQUIRE_CORE_VENDOR_CHECKSUM"
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
             core=core-latest.tar.gz
-            fetch "https://cli.moonbitlang.com/cores/$core.sha256" core.checksum 4096
-            expected="$(awk 'NR==1 {print $1}' core.checksum)"
-            [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]
-            echo "CORE_VENDOR_SHA256=$expected"
+            # Public core source distribution used by setup-moonbit; no private data.
             fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
-            printf '%s  %s\n' "$expected" "$core" | sha256sum --check -
+            sha256sum "$core"
+            echo "CORE_ARCHIVE_OBSERVED_NOT_INDEPENDENTLY_PINNED"
             mkdir -p "$MOON_HOME/lib"
             python3 - "$core" "$MOON_HOME/lib" <<'PY'
           import sys,tarfile
@@ -83,19 +81,20 @@ jobs:
               a.extractall(sys.argv[2],members=members,filter="data")
           PY
             test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
             "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
           fi
           mkdir fixture
           cd fixture
-          printf '{"name":"example/vendor_smoke","version":"0.1.0"}\n' > moon.mod.json
-          printf '{}\n' > moon.pkg.json
+          printf 'name = "example/vendor_smoke"\nversion = "0.1.0"\n' > moon.mod
+          printf '// No dependencies.\n' > moon.pkg
           cat > arithmetic_wbtest.mbt <<'MBT'
           test "small integer arithmetic" {
             assert_eq(2 + 3, 5)
             assert_eq(2 * 3, 6)
           }
           MBT
-          sha256sum moon.mod.json moon.pkg.json arithmetic_wbtest.mbt
+          sha256sum moon.mod moon.pkg arithmetic_wbtest.mbt
           for target in native wasm js; do
             "$moon_bin" check --frozen --target "$target"
             "$moon_bin" test --frozen --target "$target" 2>&1 | tee "$root/$target.log"
