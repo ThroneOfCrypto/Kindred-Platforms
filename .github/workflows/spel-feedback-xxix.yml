@@ -1,0 +1,231 @@
+name: SPEL feedback XXIX
+on:
+  push:
+    branches:
+      - research/spel-mb01-20261129
+    paths:
+      - '.github/workflows/spel-feedback-xxix.yml'
+permissions: {}
+jobs:
+  execute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Test robust reachability on three targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch "https://cli.moonbitlang.com/binaries/latest/$archive" "$archive" 300000000
+          printf '%s  %s\n' 113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0 "$archive" | sha256sum --check -
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              print("ARCHIVE_MEMBERS",len(members))
+              for m in members:
+                  if m.name.rsplit("/",1)[-1] in {"moon","moonc","moon.exe","moonc.exe"}:
+                      print("TOOL_ENTRY",repr(m.name),oct(m.mode),m.size,m.type)
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          find toolchain -maxdepth 3 -printf '%y %m %p\n' | head -100 > layout
+          cat layout
+          mapfile -t moons < <(find "$root/toolchain" -type f -name moon)
+          mapfile -t mooncs < <(find "$root/toolchain" -type f -name moonc)
+          if (( ${#moons[@]} != 1 || ${#mooncs[@]} != 1 )); then
+            echo "UNEXPECTED_LAYOUT moon=${#moons[@]} moonc=${#mooncs[@]}"
+            exit 1
+          fi
+          moon_bin="${moons[0]}"
+          moonc_bin="${mooncs[0]}"
+          test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
+          test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
+          test -x "$moon_bin"
+          test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
+          export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
+          sha256sum "$moon_bin" "$moonc_bin"
+          "$moonc_bin" -v 2>&1 | tee compiler-version
+          grep -F '1.0.0-rc1+3c0520448' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          "$moon_bin" version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
+            core=core-latest.tar.gz
+            # Public core source distribution used by setup-moonbit; no private data.
+            fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
+            printf '%s  %s\n' a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751 "$core" | sha256sum --check -
+            echo "CORE_MATCHES_PREVIOUS_PUBLIC_OBSERVATION_NOT_INDEPENDENT_PROVENANCE"
+            mkdir -p "$MOON_HOME/lib"
+            python3 - "$core" "$MOON_HOME/lib" <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>30000 or sum(m.size for m in members)>600000000:
+                  raise RuntimeError("core bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+            test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
+            "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          fi
+          mkdir source
+          cd source
+          git init -q
+          git -c credential.helper= -c core.hooksPath=/dev/null fetch --depth=1 --no-tags https://github.com/ThroneOfCrypto/Kindred-Platforms.git "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          zip=research/spel-mb01/mb12-matched.zip
+          printf '%s  %s\n' 4962c101ad058bbab42644c7ba1efa9623c2ebaeb691071bb4c1f3715aa7f5f6 "$zip" | sha256sum --check -
+          python3 - "$zip" <<'PY'
+          from pathlib import Path
+          import sys,zipfile,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              pins=dict((p,d) for d,p in (l.split('  ',1) for l in z.read('SHA256SUMS').decode().splitlines()))
+              if len(pins)!=20 or len(z.namelist())!=21 or set(z.namelist())!=set(pins)|{'SHA256SUMS'}: raise RuntimeError('bad inventory')
+              for p,d in pins.items():
+                  q=Path(p)
+                  if q.is_absolute() or '..' in q.parts: raise RuntimeError('bad path')
+                  b=z.read(p)
+                  if hashlib.sha256(b).hexdigest()!=d: raise RuntimeError('bad digest')
+                  q.parent.mkdir(parents=True,exist_ok=True); q.write_bytes(b)
+                  print('SOURCE_VERIFIED',p,d)
+          PY
+          printf '%s  %s\n' 230acbc4713d7c599707f25f91238cecc26496001d48d3d78c9cae1e71e4226b indexed/kernel.mbt | sha256sum --check -
+          cat > indexed/feedback_wbtest.mbt <<'MBT'
+          fn fb_monitor(a : Action, m : Int) -> Int {
+            match a {
+              Id => m
+              A022 => if m == 0 { 0 } else { 2 }
+              A112 => if m == 2 { 2 } else { 1 }
+              A122 => if m == 0 { 1 } else { 2 }
+              A222 => 2
+            }
+          }
+          fn fb_dest(a : Table, i : Int) -> Int {
+            if i >= 12 { return i }
+            let r = a.rows[i / 3]
+            let m = match r.event {
+              Summary(act) => fb_monitor(act, i % 3)
+              _ => abort("wrong observer")
+            }
+            match r.outcome {
+              OkState(x,y) => 3 * ((if x { 2 } else { 0 }) + (if y { 1 } else { 0 })) + m
+              Disabled => 12 + m
+              Failed => 15 + m
+            }
+          }
+          fn fb_pre(t : Array[Array[Int]], w : Int, e : Array[Int], c : Array[Int], robust : Bool) -> Int {
+            let mut ans = 0
+            for s in 0..<12 {
+              let mut good = robust
+              for k in e {
+                let j = t[k][s]
+                let mut can = false
+                if j < 12 {
+                  for a in c {
+                    if ((w >> t[a][j]) & 1) == 1 { can = true }
+                  }
+                }
+                if robust { good = good && can } else { good = good || can }
+              }
+              if good { ans = ans | (1 << s) }
+            }
+            ans
+          }
+          fn fb_attract(t : Array[Array[Int]], g : Int, e : Array[Int], c : Array[Int], robust : Bool) -> Int {
+            let mut w = g
+            for i in 0..<12 {
+              let v = w | fb_pre(t,w,e,c,robust)
+              if v == w { return w }
+              w = v
+            }
+            w
+          }
+          fn fb_safety(t : Array[Array[Int]], e : Array[Int], c : Array[Int]) -> Int {
+            let mut w = 4095
+            for i in 0..<12 {
+              let v = w & fb_pre(t,w,e,c,true)
+              if v == w { return w }
+              w = v
+            }
+            w
+          }
+          fn fb_bits(v : Int) -> Int {
+            let mut n = 0
+            for i in 0..<12 { n = n + ((v >> i) & 1) }
+            n
+          }
+          test "C266 cooperative and robust reachability with safety" {
+            let atoms = atoms_1()
+            let t : Array[Array[Int]] = []
+            for a in atoms {
+              t.push(Array::makei(18, fn(i) { fb_dest(a,i) }))
+            }
+            let coop : Array[Int] = [0,0]
+            let robust : Array[Int] = [0,0]
+            let sustain : Array[Int] = [0,0]
+            let naive : Array[Int] = [0,0]
+            let fixed : Array[Int] = [0,0]
+            let safety = Array::make(13,0)
+            let goals : Array[Int] = [2340,256]
+            for roles in 0..<2187 {
+              let mut r = roles
+              let e : Array[Int] = [0]
+              let c : Array[Int] = [0]
+              for k in 1..<8 {
+                let v = r % 3
+                r = r / 3
+                if v == 1 { c.push(k) }
+                if v == 2 { e.push(k) }
+              }
+              let s = fb_safety(t,e,c)
+              let n = fb_bits(s)
+              safety[n] = safety[n] + 1
+              for k in 0..<2 {
+                let g = goals[k]
+                let p = fb_attract(t,g,e,c,false)
+                let q = fb_attract(t,g,e,c,true)
+                let u = fb_attract(t,g & s,e,c,true)
+                assert_true((q & p) == q && (u & s) == u)
+                coop[k] = coop[k] + fb_bits(p)
+                robust[k] = robust[k] + fb_bits(q)
+                sustain[k] = sustain[k] + fb_bits(u)
+                naive[k] = naive[k] + fb_bits(q & s)
+                let mut w = g
+                for h in 0..<3 { w = fb_pre(t,w,e,c,true) }
+                fixed[k] = fixed[k] + fb_bits(w)
+              }
+            }
+            assert_true(coop == [25872,10839])
+            assert_true(robust == [15896,4575])
+            assert_true(sustain == [11614,3684])
+            assert_true(naive == [11678,3684])
+            assert_true(fixed == [11678,3328])
+            assert_true(safety[0] == 729 && safety[3] == 162 && safety[6] == 324 && safety[12] == 972)
+            assert_true((fb_pre(t,256,[0],[0,7],true) & 288) == 288)
+            assert_true(t[0][5] != 8 && t[7][8] != 8)
+          }
+          MBT
+          sha256sum indexed/feedback_wbtest.mbt
+          for target in native wasm js; do
+            (cd indexed && "$moon_bin" test --frozen --target "$target") | tee "feedback-$target.log"
+            grep -E '^Total tests: 3, passed: 3, failed: 0\.?$' "feedback-$target.log"
+            echo "FEEDBACK_TARGET_PASS $target"
+          done
+          echo "XXIX_FEEDBACK_PASS"
