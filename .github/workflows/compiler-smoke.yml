@@ -1,0 +1,56 @@
+name: Compiler portability smoke
+on:
+  push:
+    branches:
+      - research/compiler-smoke-20261129
+    paths:
+      - '.github/workflows/compiler-smoke.yml'
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Download vendor-versioned toolchain and check archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          version='1.0.0-rc1+3c0520448'
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          archive=moonbit-linux-x86_64.tar.gz
+          base="https://cli.moonbitlang.com/binaries/$version"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 90 --max-filesize 300000000 "$base/$archive" -o "$archive"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 30 --max-filesize 4096 "$base/$archive.sha256" -o checksum
+          expected="$(awk 'NR==1 {print $1}' checksum)"
+          [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          sha256sum "$archive"
+          mkdir toolchain
+          tar --no-same-owner --no-same-permissions -xzf "$archive" -C toolchain
+          export MOON_HOME="$root/toolchain" PATH="$root/toolchain/bin:$PATH"
+          test -x "$MOON_HOME/bin/moon"
+          test -x "$MOON_HOME/bin/moonc"
+          sha256sum "$MOON_HOME/bin/moon" "$MOON_HOME/bin/moonc"
+          "$MOON_HOME/bin/moonc" -v | tee compiler-version
+          grep -F 'v1.0.0-rc1+3c0520448 ' compiler-version
+          moon version --all
+          mkdir fixture
+          cd fixture
+          printf 'name = "example/compiler_smoke"\nversion = "0.1.0"\n' > moon.mod
+          printf '// No dependencies.\n' > moon.pkg
+          cat > arithmetic_wbtest.mbt <<'MBT'
+          test "small integer arithmetic" {
+            assert_eq(2 + 3, 5)
+            assert_eq(2 * 3, 6)
+          }
+          MBT
+          sha256sum moon.mod moon.pkg arithmetic_wbtest.mbt
+          for target in native wasm js; do
+            moon check --frozen --target "$target"
+            moon test --frozen --target "$target" 2>&1 | tee "$root/$target.log"
+            grep -Eq '^Total tests: 1, passed: 1, failed: 0\.?[[:space:]]*$' "$root/$target.log"
+            echo "COMPILER_SMOKE_PASSED target=$target"
+          done
