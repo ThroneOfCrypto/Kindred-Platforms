@@ -93,16 +93,34 @@ jobs:
           git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = da0eafb359b60038e29b3fcc9bf1b471d8a8c104
           echo "UPSTREAM_COMMIT=$(git rev-parse HEAD)"
-          test "$(git hash-object LICENSE)" = d645695673349e3947e8e5ae42332d0ac3164cd7
-          test "$(git hash-object libs/queue/evidence_cache.mbt)" = 88b35093e4d27a7cb28636e0f0605e253aa93771
-          test "$(git hash-object libs/queue/queue_test.mbt)" = a9cdda574a79260b532b362877ad7ecd258eb0ac
-          test "$(git hash-object libs/queue/moon.work)" = c735f61f264191f38e23b3a292c7685a96893a1c
-          test "$(git hash-object libs/runtime/services.mbt)" = 6450f095d7976bdfd2953c4abb120dee63bf5a49
-          test "$(git hash-object libs/mars/moon.mod)" = a962e5800f6b2a256a8d5283c7be39c1838cd7df
-          test "$(git hash-object libs/mars/src/syntax/syntax_wbtest.mbt)" = e025917d8b4613ff37fd70ee979159477481f0e1
+          actual="$(git hash-object LICENSE)"
+          printf 'PIN %s actual=%s expected=%s\n' 'LICENSE' "$actual" 'd645695673349e3947e8e5ae42332d0ac3164cd7'
+          test "$actual" = 'd645695673349e3947e8e5ae42332d0ac3164cd7'
+          actual="$(git hash-object libs/queue/evidence_cache.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/queue/evidence_cache.mbt' "$actual" '88b35093e4d27a7cb28636e0f0605e253aa93771'
+          test "$actual" = '88b35093e4d27a7cb28636e0f0605e253aa93771'
+          actual="$(git hash-object libs/queue/queue_test.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/queue/queue_test.mbt' "$actual" 'a9cdda574a79260b532b362877ad7ecd258eb0ac'
+          test "$actual" = 'a9cdda574a79260b532b362877ad7ecd258eb0ac'
+          actual="$(git hash-object libs/queue/moon.work)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/queue/moon.work' "$actual" 'c735f61f264191f38e23b3a292c7685a96893a1c'
+          test "$actual" = 'c735f61f264191f38e23b3a292c7685a96893a1c'
+          actual="$(git hash-object libs/runtime/services.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/runtime/services.mbt' "$actual" '6450f095d7976bdfd2953c4abb120dee63bf5a49'
+          test "$actual" = '6450f095d7976bdfd2953c4abb120dee63bf5a49'
+          actual="$(git hash-object libs/mars/moon.mod)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/mars/moon.mod' "$actual" 'a962e5800f6b2a256a8d5283c7be39c1838cd7df'
+          test "$actual" = 'a962e5800f6b2a256a8d5283c7be39c1838cd7df'
+          actual="$(git hash-object libs/mars/src/syntax/syntax_wbtest.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/mars/src/syntax/syntax_wbtest.mbt' "$actual" 'e025917d8b4613ff37fd70ee979159477481f0e1'
+          test "$actual" = 'e025917d8b4613ff37fd70ee979159477481f0e1'
           test "$(git hash-object libs/mars/src/checker/checker_wbtest.mbt)" = 084af4782cbb52eb284218bfd52de0a63a5a68
-          test "$(git hash-object libs/mars/src/emit/emit_wbtest.mbt)" = e82302505f4815d86f9c8aa168930d82fe2a11a1
-          test "$(git hash-object libs/runtime/runtime_test.mbt)" = 195749923d97cd411ce34b670ef5efe1c8b97fcf
+          actual="$(git hash-object libs/mars/src/emit/emit_wbtest.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/mars/src/emit/emit_wbtest.mbt' "$actual" 'e82302505f4815d86f9c8aa168930d82fe2a11a1'
+          test "$actual" = 'e82302505f4815d86f9c8aa168930d82fe2a11a1'
+          actual="$(git hash-object libs/runtime/runtime_test.mbt)"
+          printf 'PIN %s actual=%s expected=%s\n' 'libs/runtime/runtime_test.mbt' "$actual" '195749923d97cd411ce34b670ef5efe1c8b97fcf'
+          test "$actual" = '195749923d97cd411ce34b670ef5efe1c8b97fcf'
           git diff --exit-code
           (
             cd libs/runtime
