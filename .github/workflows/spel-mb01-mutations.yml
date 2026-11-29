@@ -1,0 +1,166 @@
+name: SPEL MB01 mutation qualification
+on:
+  push:
+    branches:
+      - research/spel-mb01-20261129
+    paths:
+      - '.github/workflows/spel-mb01-mutations.yml'
+permissions: {}
+jobs:
+  execute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Challenge the unchanged MB01 corpus
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch "https://cli.moonbitlang.com/binaries/latest/$archive" "$archive" 300000000
+          printf '%s  %s\n' 113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0 "$archive" | sha256sum --check -
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              print("ARCHIVE_MEMBERS",len(members))
+              for m in members:
+                  if m.name.rsplit("/",1)[-1] in {"moon","moonc","moon.exe","moonc.exe"}:
+                      print("TOOL_ENTRY",repr(m.name),oct(m.mode),m.size,m.type)
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          find toolchain -maxdepth 3 -printf '%y %m %p\n' | head -100 > layout
+          cat layout
+          mapfile -t moons < <(find "$root/toolchain" -type f -name moon)
+          mapfile -t mooncs < <(find "$root/toolchain" -type f -name moonc)
+          if (( ${#moons[@]} != 1 || ${#mooncs[@]} != 1 )); then
+            echo "UNEXPECTED_LAYOUT moon=${#moons[@]} moonc=${#mooncs[@]}"
+            exit 1
+          fi
+          moon_bin="${moons[0]}"
+          moonc_bin="${mooncs[0]}"
+          test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
+          test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
+          test -x "$moon_bin"
+          test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
+          export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
+          sha256sum "$moon_bin" "$moonc_bin"
+          "$moonc_bin" -v 2>&1 | tee compiler-version
+          grep -F '1.0.0-rc1+3c0520448' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          "$moon_bin" version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
+            core=core-latest.tar.gz
+            # Public core source distribution used by setup-moonbit; no private data.
+            fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
+            printf '%s  %s\n' a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751 "$core" | sha256sum --check -
+            echo "CORE_MATCHES_PREVIOUS_PUBLIC_OBSERVATION_NOT_INDEPENDENT_PROVENANCE"
+            mkdir -p "$MOON_HOME/lib"
+            python3 - "$core" "$MOON_HOME/lib" <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>30000 or sum(m.size for m in members)>600000000:
+                  raise RuntimeError("core bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+            test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
+            "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          fi
+          mkdir source
+          cd source
+          git init -q
+          git -c credential.helper= -c core.hooksPath=/dev/null fetch --depth=1 --no-tags https://github.com/ThroneOfCrypto/Kindred-Platforms.git "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          zip=research/spel-mb01/mb01-source.zip
+          printf '%s  %s\n' 83a70c63b6b724e2de3f8ebfa6b82d2d95f4946f33cbc129f07177b5efa24367 "$zip" | sha256sum --check -
+          python3 - "$zip" <<'PY'
+          import sys,zipfile,hashlib,pathlib
+          pins={
+            "adverse_wbtest.mbt":"143b425a9637085e0d54f27aa62a2aca2d90903afc8142ddcf4a4a7af9264e2c",
+            "fixture_wbtest.mbt":"4af17c1abc611e69d1b863e29f9f1af9c7419080dd7ee91977a031b965c28521",
+            "helper_wbtest.mbt":"92a5fa7019adbe7d3481bf42224a0e4d5f14e9b0cb1781b9fbcb9283e86a60a5",
+            "kernel.mbt":"230acbc4713d7c599707f25f91238cecc26496001d48d3d78c9cae1e71e4226b",
+            "moon.mod":"418d6dfc80a67d93ff3bf1be269cd234ad51cf3609fc6c3f822dc27693349a54",
+            "moon.pkg":"d36eca56df0c6b30b15aaf2fc27fa4da5bb2b8608c98cc8528d48d33e05f4d01"}
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              if sorted(z.namelist())!=sorted("moonbit/"+p for p in pins): raise SystemExit("source inventory mismatch")
+              pathlib.Path("moonbit").mkdir()
+              for p,d in pins.items():
+                  b=z.read("moonbit/"+p)
+                  if hashlib.sha256(b).hexdigest()!=d: raise SystemExit("source digest mismatch: "+p)
+                  pathlib.Path("moonbit",p).write_bytes(b)
+                  print("SOURCE_VERIFIED",p,d)
+          PY
+          cd moonbit
+          sha256sum *.mbt moon.mod moon.pkg
+          # Disposable checked copies only, never alter published original bytes.
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          root=Path.cwd()
+          mutations={
+            "wrong-monitor-composition":("(A022, A112) => A122","(A022, A112) => A222"),
+            "ignore-scope-equality":(" || a.scope != b.scope",""),
+            "admit-all-terminal-targets":("if d == 4 { answer = a == target }","if d == 4 { answer = true }"),
+          }
+          for label,(old,new) in mutations.items():
+              p=root.parent/label
+              p.mkdir()
+              for f in root.iterdir():
+                  if f.is_file(): shutil.copyfile(f,p/f.name)
+              source=p/"kernel.mbt"
+              s=source.read_text()
+              if s.count(old)!=1: raise RuntimeError("mutation anchor mismatch: "+label)
+              source.write_text(s.replace(old,new,1))
+          PY
+          failures=0
+          for label in wrong-monitor-composition ignore-scope-equality admit-all-terminal-targets; do
+            echo "MUTANT=$label"
+            (
+              cd "../$label"
+              sha256sum *_wbtest.mbt moon.mod moon.pkg
+              sha256sum kernel.mbt
+              "$moon_bin" check --frozen --target wasm
+            ) > "$root/check-$label.log" 2>&1 || { cat "$root/check-$label.log"; exit 1; }
+            if (cd "../$label" && "$moon_bin" test --frozen --target wasm) > "$root/test-$label.log" 2>&1; then
+              echo "MUTANT_SURVIVED $label"
+              failures=$((failures+1))
+            else
+              if python3 - "$root/test-$label.log" <<'PY'
+          import re,sys
+          s=open(sys.argv[1]).read()
+          m=re.findall(r'^Total tests: (\d+), passed: (\d+), failed: (\d+)\.?\s*$',s,re.M)
+          if len(m)!=1: raise SystemExit(1)
+          total,passed,failed=map(int,m[0])
+          if total!=10 or passed+failed!=10 or failed<1: raise SystemExit(1)
+          print("MUTANT_EXECUTED",total,passed,failed)
+          PY
+              then
+                echo "MUTANT_KILLED $label"
+              else
+                echo "MUTANT_UNQUALIFIED $label"
+                failures=$((failures+1))
+              fi
+            fi
+            tail -30 "$root/test-$label.log"
+          done
+          test "$failures" = 0
