@@ -1,0 +1,207 @@
+name: SPEL anticipation XXX
+on:
+  push:
+    branches:
+      - research/spel-mb01-20261129
+    paths:
+      - '.github/workflows/spel-anticipation-xxx.yml'
+permissions: {}
+jobs:
+  execute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Test goal-conditioned observation on three targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch "https://cli.moonbitlang.com/binaries/latest/$archive" "$archive" 300000000
+          printf '%s  %s\n' 113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0 "$archive" | sha256sum --check -
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              print("ARCHIVE_MEMBERS",len(members))
+              for m in members:
+                  if m.name.rsplit("/",1)[-1] in {"moon","moonc","moon.exe","moonc.exe"}:
+                      print("TOOL_ENTRY",repr(m.name),oct(m.mode),m.size,m.type)
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          find toolchain -maxdepth 3 -printf '%y %m %p\n' | head -100 > layout
+          cat layout
+          mapfile -t moons < <(find "$root/toolchain" -type f -name moon)
+          mapfile -t mooncs < <(find "$root/toolchain" -type f -name moonc)
+          if (( ${#moons[@]} != 1 || ${#mooncs[@]} != 1 )); then
+            echo "UNEXPECTED_LAYOUT moon=${#moons[@]} moonc=${#mooncs[@]}"
+            exit 1
+          fi
+          moon_bin="${moons[0]}"
+          moonc_bin="${mooncs[0]}"
+          test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
+          test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
+          test -x "$moon_bin"
+          test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
+          export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
+          sha256sum "$moon_bin" "$moonc_bin"
+          "$moonc_bin" -v 2>&1 | tee compiler-version
+          grep -F '1.0.0-rc1+3c0520448' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          "$moon_bin" version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
+            core=core-latest.tar.gz
+            # Public core source distribution used by setup-moonbit; no private data.
+            fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
+            printf '%s  %s\n' a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751 "$core" | sha256sum --check -
+            echo "CORE_MATCHES_PREVIOUS_PUBLIC_OBSERVATION_NOT_INDEPENDENT_PROVENANCE"
+            mkdir -p "$MOON_HOME/lib"
+            python3 - "$core" "$MOON_HOME/lib" <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>30000 or sum(m.size for m in members)>600000000:
+                  raise RuntimeError("core bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+            test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
+            "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          fi
+          mkdir source
+          cd source
+          git init -q
+          git -c credential.helper= -c core.hooksPath=/dev/null fetch --depth=1 --no-tags https://github.com/ThroneOfCrypto/Kindred-Platforms.git "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          zip=research/spel-mb01/mb12-matched.zip
+          printf '%s  %s\n' 4962c101ad058bbab42644c7ba1efa9623c2ebaeb691071bb4c1f3715aa7f5f6 "$zip" | sha256sum --check -
+          python3 - "$zip" <<'PY'
+          from pathlib import Path
+          import sys,zipfile,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              pins=dict((p,d) for d,p in (l.split('  ',1) for l in z.read('SHA256SUMS').decode().splitlines()))
+              if len(pins)!=20 or len(z.namelist())!=21 or set(z.namelist())!=set(pins)|{'SHA256SUMS'}: raise RuntimeError('bad inventory')
+              for p,d in pins.items():
+                  q=Path(p)
+                  if q.is_absolute() or '..' in q.parts: raise RuntimeError('bad path')
+                  b=z.read(p)
+                  if hashlib.sha256(b).hexdigest()!=d: raise RuntimeError('bad digest')
+                  q.parent.mkdir(parents=True,exist_ok=True); q.write_bytes(b)
+                  print('SOURCE_VERIFIED',p,d)
+          PY
+          printf '%s  %s\n' 230acbc4713d7c599707f25f91238cecc26496001d48d3d78c9cae1e71e4226b indexed/kernel.mbt | sha256sum --check -
+          cat > indexed/anticipation_wbtest.mbt <<'MBT'
+          fn ant_monitor(a : Action, m : Int) -> Int {
+            match a {
+              Id => m
+              A022 => if m == 0 { 0 } else { 2 }
+              A112 => if m == 2 { 2 } else { 1 }
+              A122 => if m == 0 { 1 } else { 2 }
+              A222 => 2
+            }
+          }
+          fn ant_dest(a : Table, i : Int) -> Int {
+            let r = a.rows[i / 3]
+            let m = match r.event {
+              Summary(act) => ant_monitor(act, i % 3)
+              _ => abort("wrong observer")
+            }
+            match r.outcome {
+              OkState(x,y) => 3 * ((if x { 2 } else { 0 }) + (if y { 1 } else { 0 })) + m
+              Disabled | Failed => 12
+            }
+          }
+          fn ant_move(t : Array[Array[Int]], a : Int, b : Int) -> Int {
+            let mut out = b & 4096
+            for i in 0..<12 {
+              if ((b >> i) & 1) == 1 { out = out | (1 << t[a][i]) }
+            }
+            out
+          }
+          fn ant_win(t : Array[Array[Int]], b : Int, h : Int, g : Int, e : Array[Int], c : Array[Int], cells : Array[Int]) -> Bool {
+            if (b & 4096) != 0 { return false }
+            if h == 0 { return (b & g) == b }
+            let mut x = 0
+            for k in e { x = x | ant_move(t,k,b) }
+            if (x & 4096) != 0 { return false }
+            for cell in cells {
+              let z = x & cell
+              if z != 0 {
+                let mut good = false
+                for k in c {
+                  if ant_win(t,ant_move(t,k,z),h-1,g,e,c,cells) {
+                    good = true
+                    break
+                  }
+                }
+                if !good { return false }
+              }
+            }
+            true
+          }
+          fn ant_cells(p : Array[Int], visible : Bool) -> Array[Int] {
+            let out = Array::make(12,0)
+            for i in 0..<12 {
+              let k = 3 * p[i / 3] + (if visible { i % 3 } else { 0 })
+              out[k] = out[k] | (1 << i)
+            }
+            out
+          }
+          test "C266 goal-conditioned observation" {
+            let t : Array[Array[Int]] = []
+            for a in atoms_1() { t.push(Array::makei(12, fn(i) { ant_dest(a,i) })) }
+            let envs : Array[Array[Int]] = [[0],[0,7],[0,1,2],[0,6]]
+            let ctrls : Array[Array[Int]] = [[0,7],[0,1,2,7],[0,3,7],[0,1,2,3,4,5,6,7]]
+            let goals : Array[Int] = [2340,256]
+            let partitions : Array[Array[Int]] = [[0,0,0,0],[0,0,0,0],[0,1,1,2],[0,0,1,1],[0,1,0,1],[0,1,2,3],[0,1,2,3]]
+            let sensors : Array[Array[Int]] = []
+            for i in 0..<7 { sensors.push(ant_cells(partitions[i],i == 1 || i == 6)) }
+            let beliefs : Array[Int] = [4095,7,504,3584]
+            for i in 0..<12 {
+              beliefs.push(1 << i)
+              for j in (i+1)..<12 { beliefs.push((1 << i) | (1 << j)) }
+            }
+            assert_true(beliefs.length() == 82)
+            let counts = Array::make(14,0)
+            for e in envs {
+              for c in ctrls {
+                for k in 0..<2 {
+                  for b in beliefs {
+                    let full = ant_win(t,b,3,goals[k],e,c,sensors[6])
+                    for o in 0..<7 {
+                      let v = ant_win(t,b,3,goals[k],e,c,sensors[o])
+                      assert_true(!v || full)
+                      if v { counts[7*k+o] = counts[7*k+o] + 1 }
+                      if o == 3 || o == 4 || o == 5 { assert_true(v == full) }
+                    }
+                  }
+                }
+              }
+            }
+            assert_true(counts == [922,922,922,922,922,922,922,103,129,103,247,247,247,247])
+          }
+          MBT
+          sha256sum indexed/anticipation_wbtest.mbt
+          for target in native wasm js; do
+            (cd indexed && "$moon_bin" test --frozen --target "$target") | tee "anticipation-$target.log"
+            grep -E '^Total tests: 3, passed: 3, failed: 0\.?$' "anticipation-$target.log"
+            echo "ANTICIPATION_TARGET_PASS $target"
+          done
+          echo "XXX_ANTICIPATION_PASS"
