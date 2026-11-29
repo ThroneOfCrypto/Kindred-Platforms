@@ -1,0 +1,74 @@
+name: Vendor distribution qualification
+on:
+  push:
+    branches:
+      - research/compiler-smoke-20261129
+    paths:
+      - '.github/workflows/vendor-distribution.yml'
+permissions: {}
+jobs:
+  acquire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check documented public archive and compiler version
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          base=https://cli.moonbitlang.com/binaries/latest
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          echo "REVISION=$GITHUB_SHA"
+          echo "ACQUIRE_VENDOR_CHECKSUM"
+          fetch "$base/$archive.sha256" checksum 4096
+          expected="$(awk 'NR==1 {print $1}' checksum)"
+          [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]]
+          echo "VENDOR_ARCHIVE_SHA256=$expected"
+          echo "ACQUIRE_VENDOR_ARCHIVE"
+          fetch "$base/$archive" "$archive" 300000000
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          sha256sum "$archive"
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          export MOON_HOME="$root/toolchain" PATH="$root/toolchain/bin:$PATH"
+          test -x "$MOON_HOME/bin/moon"
+          test -x "$MOON_HOME/bin/moonc"
+          sha256sum "$MOON_HOME/bin/moon" "$MOON_HOME/bin/moonc"
+          moonc -v | tee compiler-version
+          grep -F 'v1.0.0-rc1+3c0520448 ' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          moon version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_NOT_BUNDLED; independent core acquisition required"
+            exit 1
+          fi
+          mkdir fixture
+          cd fixture
+          printf 'name = "example/vendor_smoke"\nversion = "0.1.0"\n' > moon.mod
+          printf '// No external dependencies.\n' > moon.pkg
+          cat > arithmetic_wbtest.mbt <<'MBT'
+          test "small integer arithmetic" {
+            assert_eq(2 + 3, 5)
+            assert_eq(2 * 3, 6)
+          }
+          MBT
+          sha256sum moon.mod moon.pkg arithmetic_wbtest.mbt
+          for target in native wasm js; do
+            moon check --frozen --target "$target"
+            moon test --frozen --target "$target" 2>&1 | tee "$root/$target.log"
+            grep -Eq '^Total tests: 1, passed: 1, failed: 0\.?[[:space:]]*$' "$root/$target.log"
+            echo "VENDOR_SMOKE_PASSED target=$target"
+          done
