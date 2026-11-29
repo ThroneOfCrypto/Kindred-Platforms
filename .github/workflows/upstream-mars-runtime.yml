@@ -1,0 +1,127 @@
+name: Public upstream MARS and runtime qualification
+on:
+  push:
+    branches:
+      - research/compiler-smoke-20261129
+    paths:
+      - '.github/workflows/upstream-mars-runtime.yml'
+permissions: {}
+jobs:
+  execute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Compile pinned upstream MARS and synchronous runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch "https://cli.moonbitlang.com/binaries/latest/$archive" "$archive" 300000000
+          printf '%s  %s\n' 113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0 "$archive" | sha256sum --check -
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              print("ARCHIVE_MEMBERS",len(members))
+              for m in members:
+                  if m.name.rsplit("/",1)[-1] in {"moon","moonc","moon.exe","moonc.exe"}:
+                      print("TOOL_ENTRY",repr(m.name),oct(m.mode),m.size,m.type)
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          find toolchain -maxdepth 3 -printf '%y %m %p\n' | head -100 > layout
+          cat layout
+          mapfile -t moons < <(find "$root/toolchain" -type f -name moon)
+          mapfile -t mooncs < <(find "$root/toolchain" -type f -name moonc)
+          if (( ${#moons[@]} != 1 || ${#mooncs[@]} != 1 )); then
+            echo "UNEXPECTED_LAYOUT moon=${#moons[@]} moonc=${#mooncs[@]}"
+            exit 1
+          fi
+          moon_bin="${moons[0]}"
+          moonc_bin="${mooncs[0]}"
+          test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
+          test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
+          test -x "$moon_bin"
+          test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
+          export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
+          sha256sum "$moon_bin" "$moonc_bin"
+          "$moonc_bin" -v 2>&1 | tee compiler-version
+          grep -F '1.0.0-rc1+3c0520448' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          "$moon_bin" version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
+            core=core-latest.tar.gz
+            # Public core source distribution used by setup-moonbit; no private data.
+            fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
+            printf '%s  %s\n' a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751 "$core" | sha256sum --check -
+            echo "CORE_MATCHES_PREVIOUS_PUBLIC_OBSERVATION_NOT_INDEPENDENT_PROVENANCE"
+            mkdir -p "$MOON_HOME/lib"
+            python3 - "$core" "$MOON_HOME/lib" <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>30000 or sum(m.size for m in members)>600000000:
+                  raise RuntimeError("core bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+            test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
+            "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          fi
+          # Source is intentionally public upstream software. No private checkout,
+          # account token, secret, deployment, upstream mutation or artifact upload.
+          mkdir upstream
+          cd upstream
+          git init -q
+          git -c credential.helper= -c core.hooksPath=/dev/null fetch --depth=1 --no-tags https://github.com/CharlesHoskinson/selune.git da0eafb359b60038e29b3fcc9bf1b471d8a8c104
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = da0eafb359b60038e29b3fcc9bf1b471d8a8c104
+          echo "UPSTREAM_COMMIT=$(git rev-parse HEAD)"
+          test "$(git hash-object LICENSE)" = d645695673349e3947e8e5ae42332d0ac3164cd7
+          test "$(git hash-object libs/queue/evidence_cache.mbt)" = 88b35093e4d27a7cb28636e0f0605e253aa93771
+          test "$(git hash-object libs/queue/queue_test.mbt)" = a9cdda574a79260b532b362877ad7ecd258eb0ac
+          test "$(git hash-object libs/queue/moon.work)" = c735f61f264191f38e23b3a292c7685a96893a1c
+          test "$(git hash-object libs/runtime/services.mbt)" = 6450f095d7976bdfd2953c4abb120dee63bf5a49
+          test "$(git hash-object libs/mars/moon.mod)" = a962e5800f6b2a256a8d5283c7be39c1838cd7df
+          test "$(git hash-object libs/mars/src/syntax/syntax_wbtest.mbt)" = e025917d8b4613ff37fd70ee979159477481f0e1
+          test "$(git hash-object libs/mars/src/checker/checker_wbtest.mbt)" = 084af4782cbb52eb284218bfd52de0a63a5a68
+          test "$(git hash-object libs/mars/src/emit/emit_wbtest.mbt)" = e82302505f4815d86f9c8aa168930d82fe2a11a1
+          test "$(git hash-object libs/runtime/runtime_test.mbt)" = 195749923d97cd411ce34b670ef5efe1c8b97fcf
+          git diff --exit-code
+          (
+            cd libs/runtime
+            "$moon_bin" test --frozen --deny-warn --target native -p hoskinson/agentic_runtime 2>&1 | tee "$root/runtime.log"
+            grep -Eq '^Total tests: 15, passed: 15, failed: 0\.?[[:space:]]*$' "$root/runtime.log"
+            echo "UPSTREAM_SYNC_RUNTIME_15_PASS"
+          )
+          (
+            cd libs/mars
+            # Populate public registry metadata in the isolated runner.
+            "$moon_bin" update
+            "$moon_bin" check --frozen --deny-warn
+            # Dependency identity is constrained by upstream module version;
+            # package archive digest still needs independent qualification.
+            echo "MARS_DEPENDENCY_PROVENANCE_NOT_INDEPENDENT"
+            for target in native wasm js; do
+              "$moon_bin" test src/syntax src/checker src/emit --frozen --deny-warn --target "$target" 2>&1 | tee "$root/mars-$target.log"
+              grep -Eq '^Total tests: 21, passed: 21, failed: 0\.?[[:space:]]*$' "$root/mars-$target.log"
+              echo "UPSTREAM_MARS_21_PASS target=$target"
+            done
+          )
+          git diff --exit-code
