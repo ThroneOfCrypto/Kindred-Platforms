@@ -1,0 +1,184 @@
+name: SPEL algebra symmetry XXVII
+on:
+  push:
+    branches:
+      - research/spel-mb01-20261129
+    paths:
+      - '.github/workflows/spel-symmetry-xxvii.yml'
+permissions: {}
+jobs:
+  execute:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check scoped monitor symmetry on three targets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C TZ=UTC NO_COLOR=1
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          cd "$root"
+          echo "REVISION=$GITHUB_SHA"
+          fetch() {
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 75 --max-filesize "$3" "$1" -o "$2"
+          }
+          archive=moonbit-linux-x86_64.tar.gz
+          fetch "https://cli.moonbitlang.com/binaries/latest/$archive" "$archive" 300000000
+          printf '%s  %s\n' 113527a9037fe12e463e6ac1e7698116bf703730243096328e4ac7e2774307c0 "$archive" | sha256sum --check -
+          mkdir toolchain
+          python3 - "$archive" toolchain <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>20000 or sum(m.size for m in members)>1000000000:
+                  raise RuntimeError("archive bound exceeded")
+              print("ARCHIVE_MEMBERS",len(members))
+              for m in members:
+                  if m.name.rsplit("/",1)[-1] in {"moon","moonc","moon.exe","moonc.exe"}:
+                      print("TOOL_ENTRY",repr(m.name),oct(m.mode),m.size,m.type)
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+          find toolchain -maxdepth 3 -printf '%y %m %p\n' | head -100 > layout
+          cat layout
+          mapfile -t moons < <(find "$root/toolchain" -type f -name moon)
+          mapfile -t mooncs < <(find "$root/toolchain" -type f -name moonc)
+          if (( ${#moons[@]} != 1 || ${#mooncs[@]} != 1 )); then
+            echo "UNEXPECTED_LAYOUT moon=${#moons[@]} moonc=${#mooncs[@]}"
+            exit 1
+          fi
+          moon_bin="${moons[0]}"
+          moonc_bin="${mooncs[0]}"
+          test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
+          test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
+          test -x "$moon_bin"
+          test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
+          export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
+          sha256sum "$moon_bin" "$moonc_bin"
+          "$moonc_bin" -v 2>&1 | tee compiler-version
+          grep -F '1.0.0-rc1+3c0520448' compiler-version
+          echo "EXACT_COMPILER_VERSION_OBSERVED"
+          "$moon_bin" version --all
+          if [ ! -d "$MOON_HOME/lib/core" ]; then
+            echo "CORE_VENDOR_CHECKSUM_UNAVAILABLE; PUBLIC_SMOKE_ONLY; NOT_MB04_PROVENANCE"
+            core=core-latest.tar.gz
+            # Public core source distribution used by setup-moonbit; no private data.
+            fetch "https://cli.moonbitlang.com/cores/$core" "$core" 150000000
+            printf '%s  %s\n' a3f7d82f1195e28ad9aad7b9b8b4cbca490cbf8146b306a376ea3beba4173751 "$core" | sha256sum --check -
+            echo "CORE_MATCHES_PREVIOUS_PUBLIC_OBSERVATION_NOT_INDEPENDENT_PROVENANCE"
+            mkdir -p "$MOON_HOME/lib"
+            python3 - "$core" "$MOON_HOME/lib" <<'PY'
+          import sys,tarfile
+          with tarfile.open(sys.argv[1],"r:gz") as a:
+              members=a.getmembers()
+              if len(members)>30000 or sum(m.size for m in members)>600000000:
+                  raise RuntimeError("core bound exceeded")
+              a.extractall(sys.argv[2],members=members,filter="data")
+          PY
+            test -d "$MOON_HOME/lib/core"
+            export MOON_CORE_OVERRIDE="$MOON_HOME/lib/core"
+            "$moon_bin" -C "$MOON_HOME/lib/core" bundle --warn-list -a --all
+          fi
+          mkdir source
+          cd source
+          git init -q
+          git -c credential.helper= -c core.hooksPath=/dev/null fetch --depth=1 --no-tags https://github.com/ThroneOfCrypto/Kindred-Platforms.git "$GITHUB_SHA"
+          git -c core.hooksPath=/dev/null checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          zip=research/spel-mb01/mb12-matched.zip
+          printf '%s  %s\n' 4962c101ad058bbab42644c7ba1efa9623c2ebaeb691071bb4c1f3715aa7f5f6 "$zip" | sha256sum --check -
+          python3 - "$zip" <<'PY'
+          from pathlib import Path
+          import sys,zipfile,hashlib
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              pins=dict((p,d) for d,p in (l.split('  ',1) for l in z.read('SHA256SUMS').decode().splitlines()))
+              if len(pins)!=20 or len(z.namelist())!=21 or set(z.namelist())!=set(pins)|{'SHA256SUMS'}: raise RuntimeError('bad inventory')
+              for p,d in pins.items():
+                  q=Path(p)
+                  if q.is_absolute() or '..' in q.parts: raise RuntimeError('bad path')
+                  b=z.read(p)
+                  if hashlib.sha256(b).hexdigest()!=d: raise RuntimeError('bad digest')
+                  q.parent.mkdir(parents=True,exist_ok=True); q.write_bytes(b)
+                  print('SOURCE_VERIFIED',p,d)
+          PY
+          printf '%s  %s\n' 230acbc4713d7c599707f25f91238cecc26496001d48d3d78c9cae1e71e4226b indexed/kernel.mbt | sha256sum --check -
+          cat > indexed/symmetry_wbtest.mbt <<'MBT'
+          fn sym_dual(a : Action) -> Action {
+            match a {
+              Id => Id
+              A022 => A112
+              A112 => A022
+              A122 => A122
+              A222 => A222
+            }
+          }
+          
+          fn sym_step(s : Int, b : Bool) -> Int {
+            if s == 2 || (s == 1 && b) { 2 }
+            else { if b { 0 } else { 1 } }
+          }
+          
+          fn sym_triple(a : Action) -> (Int, Int, Int) {
+            match a {
+              Id => (0, 1, 2)
+              A022 => (0, 2, 2)
+              A112 => (1, 1, 2)
+              A122 => (1, 2, 2)
+              A222 => (2, 2, 2)
+            }
+          }
+          
+          test "C266 actual monitor symmetry and reversal" {
+            let actions : Array[Action] = [Id, A022, A112, A122, A222]
+            let mut comm = 0
+            let mut idem = 0
+            for a in actions {
+              assert_true(action_join(Id, a) == a && action_join(a, Id) == a)
+              assert_true(sym_dual(sym_dual(a)) == a)
+              if action_join(a, a) == a { idem = idem + 1 }
+              for b in actions {
+                if action_join(a,b) == action_join(b,a) { comm = comm + 1 }
+                assert_true(sym_dual(action_join(a,b)) == action_join(sym_dual(b),sym_dual(a)))
+                for c in actions {
+                  assert_true(action_join(action_join(a,b),c) == action_join(a,action_join(b,c)))
+                }
+              }
+            }
+            assert_true(comm == 19 && idem == 4)
+            let mut count = 0
+            for n in 0..<12 {
+              for mask in 0..<(1 << n) {
+                let mut a = Id
+                let mut r = Id
+                let mut s0 = 0
+                let mut s1 = 1
+                let mut s2 = 2
+                for i in 0..<n {
+                  let b = ((mask >> i) & 1) == 1
+                  let rb = ((mask >> (n - 1 - i)) & 1) == 0
+                  a = action_join(a, if b { A022 } else { A112 })
+                  r = action_join(r, if rb { A022 } else { A112 })
+                  s0 = sym_step(s0,b)
+                  s1 = sym_step(s1,b)
+                  s2 = sym_step(s2,b)
+                }
+                assert_true(sym_triple(a) == (s0,s1,s2))
+                assert_true(r == sym_dual(a))
+                count = count + 1
+              }
+            }
+            assert_true(count == 4095)
+          }
+          MBT
+          sha256sum indexed/symmetry_wbtest.mbt
+          for target in native wasm js; do
+            (cd indexed && "$moon_bin" test --frozen --target "$target") | tee "symmetry-$target.log"
+            grep -E '^Total tests: 3, passed: 3, failed: 0\.?$' "symmetry-$target.log"
+            echo "SYMMETRY_TARGET_PASS $target"
+          done
+          echo "XXVII_SYMMETRY_PASS"
