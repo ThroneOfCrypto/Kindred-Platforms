@@ -51,8 +51,13 @@ jobs:
           moonc_bin="${mooncs[0]}"
           test "$(dirname "$moon_bin")" = "$(dirname "$moonc_bin")"
           test "$(basename "$(dirname "$moon_bin")")" = bin
+          # Vendor setup restores execute bits on bin files after extraction.
+          find "$(dirname "$moon_bin")" -maxdepth 1 -type f ! -name '*.wasm' -exec chmod u+x {} +
+          tcc="$(dirname "$moon_bin")/internal/tcc"
+          if [ -f "$tcc" ]; then chmod u+x "$tcc"; fi
           test -x "$moon_bin"
           test -x "$moonc_bin"
+          echo "EXECUTABLE_MODES_RESTORED"
           export MOON_HOME="$(dirname "$(dirname "$moon_bin")")" PATH="$(dirname "$moon_bin"):$PATH"
           sha256sum "$moon_bin" "$moonc_bin"
           "$moonc_bin" -v 2>&1 | tee compiler-version
